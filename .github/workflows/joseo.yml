@@ -1,9 +1,7 @@
-name: Ubuntu RDP (CRD + SSH)
+name: Ubuntu RDP (Chrome Remote Desktop + SSH cloudflared)
 
 on:
   workflow_dispatch:
-  # schedule:
-  #  - cron: '0 6,18 * * *'   # opcional: ejecuciones automáticas
 
 jobs:
   build:
@@ -14,37 +12,41 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Instalar escritorio y dependencias
+      - name: Instalar escritorio XFCE y dependencias
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            xfce4 xfce4-terminal firefox wget dbus-x11 python3 python3-pip sudo
+            xfce4 xfce4-terminal dbus-x11 wget curl python3 python3-pip \
+            firefox || true
 
-      - name: Descargar e instalar Chrome Remote Desktop
+      - name: Instalar Chrome Remote Desktop
         run: |
           wget -q https://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb
           sudo dpkg --install chrome-remote-desktop_current_amd64.deb || true
           sudo apt-get install -fy
 
-      - name: Configurar CRD con tu PIN
-        env:
-          CRD_CODE: ${{ secrets.CRD_CODE }}
-          CRD_PIN:  ${{ secrets.CRD_PIN }}
+      - name: Configurar sesión y usuario
         run: |
           sudo usermod -aG chrome-remote-desktop runner
           sudo usermod -aG video runner
-          printf '%s' "$CRD_CODE" | chrome-remote-desktop --host-setup-as-owner -p "$CRD_PIN" -
-          sudo systemctl restart chrome-remote-desktop@runner || true
+          echo "exec /usr/bin/startxfce4" > ~/.chrome-remote-desktop-session
 
-      - name: Ajustes de sesión (hostname, password SSH, resolución)
-        env:
-          SSH_PASS: ${{ secrets.SSH_PASS }}
+      - name: Registrar host CRD (código + PIN)
         run: |
-          sudo hostnamectl set-hostname ubuntu-rdp || true
-          echo "runner:$SSH_PASS" | sudo chpasswd
+          DISPLAY= /opt/google/chrome-remote-desktop/start-host \
+            --code="4/0Abco6UlLQ5VZwBnrgsF5T8z2tqJMTzqw7HsAzSJEjFJVXSQEEBB5tw6RWGayhYLlKFLdpg" \
+            --redirect-url="https://remotedesktop.google.com/_/oauthredirect" \
+            --name="$(hostname)" \
+            -p "111111"
+          sudo systemctl restart chrome-remote-desktop@runner || true
+          sleep 5
+          systemctl status chrome-remote-desktop@runner --no-pager || true
+
+      - name: Configurar SSH (contraseña y servicio)
+        run: |
+          echo "runner:111111" | sudo chpasswd
           echo "PasswordAuthentication yes" | sudo tee -a /etc/ssh/sshd_config
           sudo systemctl restart ssh
-          echo "exec /usr/bin/startxfce4" > ~/.chrome-remote-desktop-session
 
       - name: Instalar cloudflared
         run: |
@@ -55,16 +57,15 @@ jobs:
             sudo tee /etc/apt/sources.list.d/cloudflared.list
           sudo apt-get update && sudo apt-get install -y cloudflared
 
-      - name: Iniciar túnel SSH (cloudflared)
+      - name: Iniciar túnel SSH y mostrar URL
         run: |
           nohup cloudflared tunnel --no-autoupdate --protocol http2 \
             --url ssh://localhost:22 > cf.log 2>&1 &
           sleep 10
           cat cf.log
           URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' cf.log | head -1)
-          echo "TUNNEL: $URL"
-          echo "### Conecta SSH con:" >> $GITHUB_STEP_SUMMARY
-          echo "\`cloudflared access ssh --hostname $URL\` (o usa la URL en el cliente)" >> $GITHUB_STEP_SUMMARY
+          echo "### SSH por cloudflared: $URL" >> $GITHUB_STEP_SUMMARY
+          echo "### CRD: https://remotedesktop.google.com/access (PIN 111111)" >> $GITHUB_STEP_SUMMARY
 
-      - name: Mantener vivo
+      - name: Mantener el runner vivo
         run: sleep 6h
