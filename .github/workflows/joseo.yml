@@ -1,25 +1,18 @@
-name: Ubuntu RDP
+name: Ubuntu SSH
 
 on:
   workflow_dispatch:
     inputs:
-      authuncationcode:
-        description: 'Visit https://google.com and copy the command after Authentication'
-        required: true
-      pin:
-        description: 'Enter a Pin (more or equal to 6 digits)'
-        required: true
       computername:
-        description: 'MACHINE NAME'
+        description: 'Machine name (hostname)'
         default: 'ubuntu'
         required: true
       username:
-        description: 'USERNAME'
+        description: 'Username'
         default: 'user'
         required: true
       password:
-        description: 'USER PASSWORD'
-        default: 'root'
+        description: 'User password (min. 8 characters)'
         required: true
 
 defaults:
@@ -29,32 +22,57 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
 
-      - name: Mask Pin & Password
+      - name: Mask password
         run: |
-          _CName=$(jq -r '.inputs.computername' $GITHUB_EVENT_PATH)
-          _Pass=$(jq -r '.inputs.password' $GITHUB_EVENT_PATH)
-          echo ::add-mask::$_CName
-          echo ::add-mask::$_Pass
-          echo ComputerName="$_CName" >> $GITHUB_ENV
-          echo Password="$_Pass" >> $GITHUB_ENV
+          PASS=$(jq -r '.inputs.password' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$PASS"
 
       - name: Install cloudflared
-        run: brew install cloudflared
-
-      - name: Setup Environment
         run: |
+          sudo mkdir -p --mode=0755 /usr/share/keyrings
+          curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+            | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
+            | sudo tee /etc/apt/sources.list.d/cloudflared.list
           sudo apt-get update
-          bash Setup.sh "${{ env.ComputerName }}" "${{ github.event.inputs.username }}" "${{ env.Password }}"
+          sudo apt-get install -y cloudflared openssh-server
 
-      - name: Start Cloudflare Tunnel
+      - name: Setup user and SSH
+        env:
+          CNAME: ${{ github.event.inputs.computername }}
+          USERNAME: ${{ github.event.inputs.username }}
+          PASSWORD: ${{ github.event.inputs.password }}
         run: |
-          nohup cloudflared tunnel --url tcp://localhost:22 > cf.log 2>&1 &
-          sleep 5
-          grep -o 'https://[-a-z0-9]*\.trycloudflare\.com' cf.log
+          sudo hostnamectl set-hostname "$CNAME" || true
+          if ! id "$USERNAME" >/dev/null 2>&1; then
+            sudo useradd -m -s /bin/bash "$USERNAME"
+          fi
+          echo "$USERNAME:$PASSWORD" | sudo chpasswd
+          sudo usermod -aG sudo "$USERNAME"
+          echo 'PasswordAuthentication yes' | sudo tee /etc/ssh/sshd_config.d/99-password.conf
+          sudo systemctl enable ssh
+          sudo systemctl restart ssh
 
-      - name: Keep Alive
-        run: ping 127.0.0.1 > /dev/null
+      - name: Start Cloudflare tunnel
+        run: |
+          nohup cloudflared tunnel --no-autoupdate --url ssh://localhost:22 > cf.log 2>&1 &
+          for i in $(seq 1 30); do
+            URL=$(grep -o 'https://[-a-z0-9]*\.trycloudflare\.com' cf.log | head -n1)
+            if [ -n "$URL" ]; then break; fi
+            sleep 2
+          done
+          if [ -z "$URL" ]; then
+            echo "Tunnel URL not found:"; cat cf.log; exit 1
+          fi
+          HOST=${URL#https://}
+          echo "Tunnel: $HOST"
+          echo "Connect with:"
+          echo "ssh -o ProxyCommand=\"cloudflared access ssh --hostname %h\" ${{ github.event.inputs.username }}@$HOST"
+
+      - name: Keep alive
+        run: sleep 21000
 
