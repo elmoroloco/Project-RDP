@@ -1,7 +1,10 @@
-workflow_dispatch:
+name: Ubuntu RDP
+
+on:
+  workflow_dispatch:
     inputs:
       authuncationcode:
-        description: 'Visit http://remotedesktop.google.com/headless and copy the command after Authentication'
+        description: 'Visit http://google.com and copy the command after Authentication'
         required: true
       pin:
         description: 'Enter a Pin (more or equal to 6 digits)'
@@ -27,34 +30,31 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
-    - name: Mask Pin & Password
-      run: |
-        _CName=$(jq -r '.inputs.computername' $GITHUB_EVENT_PATH)
-        _Pass=$(jq -r '.inputs.password' $GITHUB_EVENT_PATH)
-        echo ::add-mask::$_CName
-        echo ::add-mask::$_Pass
-        echo ComputerName="$_CName" >> $GITHUB_ENV
-        echo Password="$_Pass" >> $GITHUB_ENV
+      - uses: actions/checkout@v4
+      - name: Mask Pin & Password
+        run: |
+          _CName=$(jq -r '.inputs.computername' $GITHUB_EVENT_PATH)
+          _Pass=$(jq -r '.inputs.password' $GITHUB_EVENT_PATH)
+          echo ::add-mask::$_CName
+          echo ::add-mask::$_Pass
+          echo ComputerName="$_CName" >> $GITHUB_ENV
+          echo Password="$_Pass" >> $GITHUB_ENV
 
-    - name: Install cloudflared
-      run: |
-        curl -L --output cloudflared.deb https://github.com
-        sudo dpkg -i cloudflared.deb
+      - name: Install cloudflared
+        run: |
+          curl -L --output cloudflared.deb https://github.com
+          sudo dpkg -i cloudflared.deb
 
-    - name: Setup Environment
-      run: |
-        sudo apt-get update
-        # Remove $NGROK_TOKEN argument if you update Setup.sh
-        bash Setup.sh "${{ env.ComputerName }}" "${{ github.event.inputs.username }}" "${{ env.Password }}"
+      - name: Setup Environment
+        run: |
+          sudo apt-get update
+          bash Setup.sh "${{ env.ComputerName }}" "${{ github.event.inputs.username }}" "${{ env.Password }}"
 
-    - name: Start Cloudflare Tunnel
-      run: |
-        # Replace 22 or 8080 with whatever local port your service uses
-        nohup cloudflared tunnel --url tcp://localhost:22 > cf.log 2>&1 &
-        sleep 5
-        grep -o 'https://[-a-z0-9]*\.trycloudflare\.com' cf.log
+      - name: Start Cloudflare Tunnel
+        run: |
+          nohup cloudflared tunnel --url tcp://localhost:22 > cf.log 2>&1 &
+          sleep 5
+          grep -o 'https://[-a-z0-9]*\.trycloudflare\.com' cf.log
 
-    - name: Keep Alive
-      run: ping 127.0.0.1 > /dev/null
-
+      - name: Keep Alive
+        run: ping 127.0.0.1 > /dev/null
