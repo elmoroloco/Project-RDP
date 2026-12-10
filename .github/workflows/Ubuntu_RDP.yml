@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       authuncationcode:
-        description: 'Visit http://google.com and copy the command after Authentication'
+        description: 'Visit https://google.com and copy the command after Authentication'
         required: true
       pin:
         description: 'Enter a Pin (more or equal to 6 digits)'
@@ -31,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Mask Pin & Password
         run: |
           _CName=$(jq -r '.inputs.computername' $GITHUB_EVENT_PATH)
@@ -42,7 +43,8 @@ jobs:
 
       - name: Install cloudflared
         run: |
-          curl -L --output cloudflared.deb https://github.com
+          URL=$(printf "%s/%s" "https://github.com" "cloudflared-linux-amd64.deb")
+          curl -L --output cloudflared.deb "$URL"
           sudo dpkg -i cloudflared.deb
 
       - name: Setup Environment
