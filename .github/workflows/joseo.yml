@@ -1,78 +1,70 @@
-name: Ubuntu SSH
+name: Ubuntu RDP (CRD + SSH)
 
 on:
   workflow_dispatch:
-    inputs:
-      computername:
-        description: 'Machine name (hostname)'
-        default: 'ubuntu'
-        required: true
-      username:
-        description: 'Username'
-        default: 'user'
-        required: true
-      password:
-        description: 'User password (min. 8 characters)'
-        required: true
-
-defaults:
-  run:
-    shell: bash
+  # schedule:
+  #  - cron: '0 6,18 * * *'   # opcional: ejecuciones automáticas
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 350
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Mask password
+      - name: Instalar escritorio y dependencias
         run: |
-          PASS=$(jq -r '.inputs.password' "$GITHUB_EVENT_PATH")
-          echo "::add-mask::$PASS"
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            xfce4 xfce4-terminal firefox wget dbus-x11 python3 python3-pip sudo
 
-      - name: Install cloudflared
+      - name: Descargar e instalar Chrome Remote Desktop
+        run: |
+          wget -q https://dl.google.com/linux/direct/chrome-remote-desktop_current_amd64.deb
+          sudo dpkg --install chrome-remote-desktop_current_amd64.deb || true
+          sudo apt-get install -fy
+
+      - name: Configurar CRD con tu PIN
+        env:
+          CRD_CODE: ${{ secrets.CRD_CODE }}
+          CRD_PIN:  ${{ secrets.CRD_PIN }}
+        run: |
+          sudo usermod -aG chrome-remote-desktop runner
+          sudo usermod -aG video runner
+          printf '%s' "$CRD_CODE" | chrome-remote-desktop --host-setup-as-owner -p "$CRD_PIN" -
+          sudo systemctl restart chrome-remote-desktop@runner || true
+
+      - name: Ajustes de sesión (hostname, password SSH, resolución)
+        env:
+          SSH_PASS: ${{ secrets.SSH_PASS }}
+        run: |
+          sudo hostnamectl set-hostname ubuntu-rdp || true
+          echo "runner:$SSH_PASS" | sudo chpasswd
+          echo "PasswordAuthentication yes" | sudo tee -a /etc/ssh/sshd_config
+          sudo systemctl restart ssh
+          echo "exec /usr/bin/startxfce4" > ~/.chrome-remote-desktop-session
+
+      - name: Instalar cloudflared
         run: |
           sudo mkdir -p --mode=0755 /usr/share/keyrings
-          curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
-            | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
-          echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
-            | sudo tee /etc/apt/sources.list.d/cloudflared.list
-          sudo apt-get update
-          sudo apt-get install -y cloudflared openssh-server
+          curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | \
+            sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" | \
+            sudo tee /etc/apt/sources.list.d/cloudflared.list
+          sudo apt-get update && sudo apt-get install -y cloudflared
 
-      - name: Setup user and SSH
-        env:
-          CNAME: ${{ github.event.inputs.computername }}
-          USERNAME: ${{ github.event.inputs.username }}
-          PASSWORD: ${{ github.event.inputs.password }}
+      - name: Iniciar túnel SSH (cloudflared)
         run: |
-          sudo hostnamectl set-hostname "$CNAME" || true
-          if ! id "$USERNAME" >/dev/null 2>&1; then
-            sudo useradd -m -s /bin/bash "$USERNAME"
-          fi
-          echo "$USERNAME:$PASSWORD" | sudo chpasswd
-          sudo usermod -aG sudo "$USERNAME"
-          echo 'PasswordAuthentication yes' | sudo tee /etc/ssh/sshd_config.d/99-password.conf
-          sudo systemctl enable ssh
-          sudo systemctl restart ssh
+          nohup cloudflared tunnel --no-autoupdate --protocol http2 \
+            --url ssh://localhost:22 > cf.log 2>&1 &
+          sleep 10
+          cat cf.log
+          URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' cf.log | head -1)
+          echo "TUNNEL: $URL"
+          echo "### Conecta SSH con:" >> $GITHUB_STEP_SUMMARY
+          echo "\`cloudflared access ssh --hostname $URL\` (o usa la URL en el cliente)" >> $GITHUB_STEP_SUMMARY
 
-      - name: Start Cloudflare tunnel
-        run: |
-          nohup cloudflared tunnel --no-autoupdate --url ssh://localhost:22 > cf.log 2>&1 &
-          for i in $(seq 1 30); do
-            URL=$(grep -o 'https://[-a-z0-9]*\.trycloudflare\.com' cf.log | head -n1)
-            if [ -n "$URL" ]; then break; fi
-            sleep 2
-          done
-          if [ -z "$URL" ]; then
-            echo "Tunnel URL not found:"; cat cf.log; exit 1
-          fi
-          HOST=${URL#https://}
-          echo "Tunnel: $HOST"
-          echo "Connect with:"
-          echo "ssh -o ProxyCommand=\"cloudflared access ssh --hostname %h\" ${{ github.event.inputs.username }}@$HOST"
-
-      - name: Keep alive
-        run: sleep 21000
-
+      - name: Mantener vivo
+        run: sleep 6h
