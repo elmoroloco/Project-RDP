@@ -42,11 +42,7 @@ jobs:
           echo Password="$_Pass" >> $GITHUB_ENV
 
       - name: Install cloudflared
-        run: |
-          REPO="cloudflare/cloudflared/releases/latest/download"
-          FILE="cloudflared-linux-amd64.deb"
-          curl -fL --output cloudflared.deb "https://github.com"
-          sudo dpkg -i cloudflared.deb
+        run: brew install cloudflared
 
       - name: Setup Environment
         run: |
@@ -61,3 +57,4 @@ jobs:
 
       - name: Keep Alive
         run: ping 127.0.0.1 > /dev/null
+
